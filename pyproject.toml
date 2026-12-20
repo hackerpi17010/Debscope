@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "debscope"
+version = "1.0.2"
+description = "按来源分类并管理 Debian 软件包。"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+authors = [{ name = "Debscope contributors" }]
+keywords = ["debian", "deb", "dpkg", "apt", "gtk", "package-manager", "linux", "debscope"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: X11 Applications :: GTK",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: MIT License",
+    "Natural Language :: Chinese (Simplified)",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: System :: Software Distribution",
+    "Topic :: System :: Systems Administration",
+]
+dependencies = []
+
+[project.gui-scripts]
+debscope = "debscope:main"
+
+[tool.setuptools]
+py-modules = ["debscope"]
