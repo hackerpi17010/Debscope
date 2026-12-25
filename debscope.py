@@ -1825,6 +1825,10 @@ apt install、软件中心、GDebi 还是 dpkg -i 安装，APT 都不会产生�
             self._rdep_pending: set[str] = set()
             self._desc_cache: dict[str, str] = {}
             self._desc_pending: set[str] = set()
+            self._desc_timer_id: Optional[int] = None
+            self._rdep_timer_id: Optional[int] = None
+            self._desc_wanted: Optional[str] = None
+            self._rdep_wanted: Optional[tuple[str, str]] = None
             self._pkg_field_labels: dict[str, Gtk.Label] = {}
             self._lib_field_labels: dict[str, Gtk.Label] = {}
             self._library_dir = library_dir()
@@ -1979,11 +1983,6 @@ apt install、软件中心、GDebi 还是 dpkg -i 安装，APT 都不会产生�
             box.set_margin_bottom(6)
             box.set_margin_start(6)
             box.set_margin_end(6)
-            self._menu_item(box, "重新扫描", self._on_refresh_clicked, popover)
-            self._menu_item(box, "清理孤立依赖…", self._on_autoremove, popover)
-            self._menu_item(
-                box, "清理全部配置残留…", self._on_purge_all_residual, popover
-            )
             self._menu_item(box, "关于", self._show_about, popover)
             box.show_all()
             popover.add(box)
@@ -2168,6 +2167,9 @@ apt install、软件中心、GDebi 还是 dpkg -i 安装，APT 都不会产生�
             selection = self.pkg_view.get_selection()
             selection.set_mode(Gtk.SelectionMode.SINGLE)
             selection.connect("changed", self._on_pkg_selection_changed)
+            self.pkg_view.connect(
+                "button-press-event", self._on_pkg_view_button_press
+            )
 
             self._append_text_column(
                 self.pkg_view, "名称", PKG_COL_NAME, width=182, ellipsize=True
@@ -2271,6 +2273,19 @@ apt install、软件中心、GDebi 还是 dpkg -i 安装，APT 都不会产生�
             empty.pack_start(title, False, False, 0)
             empty.pack_start(subtitle, False, False, 0)
             stack.add_named(empty, "empty")
+
+            action_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            action_page.set_margin_start(14)
+            action_page.set_margin_end(14)
+            action_page.set_margin_top(10)
+            self.btn_cleanup_action = Gtk.Button()
+            self.btn_cleanup_action.set_halign(Gtk.Align.START)
+            self.btn_cleanup_action.connect("clicked", self._on_cleanup_action)
+            self.pkg_action_hint = Gtk.Label(xalign=0)
+            self.pkg_action_hint.get_style_context().add_class("muted")
+            action_page.pack_start(self.btn_cleanup_action, False, False, 0)
+            action_page.pack_start(self.pkg_action_hint, False, False, 0)
+            stack.add_named(action_page, "action")
 
             content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             content.set_margin_start(14)
@@ -2470,7 +2485,51 @@ apt install、软件中心、GDebi 还是 dpkg -i 安装，APT 都不会产生�
             if key is None:
                 return
             self._filter_key = key
+            self._update_pkg_action_bar()
             self._refilter_packages()
+
+        def _update_pkg_action_bar(self) -> None:
+            if not hasattr(self, "btn_cleanup_action"):
+                return
+            if self._filter_key == "auto":
+                self.btn_cleanup_action.set_label("清理孤立依赖…")
+                self.btn_cleanup_action.set_tooltip_text("移除不再被需要的自动安装包")
+                self.pkg_action_hint.set_text(
+                    "移除不再被需要的自动安装包"
+                )
+            elif self._filter_key == "residual":
+                self.btn_cleanup_action.set_label("清理全部配置残留…")
+                self.btn_cleanup_action.set_tooltip_text(
+                    "清除 dpkg 保留的全部配置，不卸载已安装软件"
+                )
+                self.pkg_action_hint.set_text(
+                    "清除 dpkg 保留的全部配置，不卸载已安装软件"
+                )
+            if self._selected_key:
+                return
+            if self._filter_key in ("auto", "residual"):
+                self.pkg_detail_stack.set_visible_child_name("action")
+            else:
+                self.pkg_detail_stack.set_visible_child_name("empty")
+
+        def _on_cleanup_action(self, *args) -> None:
+            if self._filter_key == "auto":
+                self._on_autoremove(*args)
+            elif self._filter_key == "residual":
+                self._on_purge_all_residual(*args)
+
+        def _on_pkg_view_button_press(self, widget, event) -> bool:
+            if event.type != Gdk.EventType.BUTTON_PRESS or event.button != 1:
+                return False
+            selection = widget.get_selection()
+            model, selected = selection.get_selected()
+            if selected is None:
+                return False
+            hit = widget.get_path_at_pos(int(event.x), int(event.y))
+            if hit is not None and hit[0] == model.get_path(selected):
+                selection.unselect_all()
+                return True
+            return False
 
         def _on_pkg_search_changed(self, entry) -> None:
             self._search_text = entry.get_text().strip().casefold()
@@ -2504,6 +2563,11 @@ apt install、软件中心、GDebi 还是 dpkg -i 安装，APT 都不会产生�
                     counts["residual"] += 1
             for key, label in self._filter_count_labels.items():
                 label.set_text(str(counts.get(key, 0)))
+            if hasattr(self, "btn_cleanup_action"):
+                self.btn_cleanup_action.set_sensitive(
+                    self._filter_key != "residual"
+                    or counts.get("residual", 0) > 0
+                )
 
         def _update_status_bar(self) -> None:
             if not hasattr(self, "status_label"):
@@ -2651,8 +2715,8 @@ apt install、软件中心、GDebi 还是 dpkg -i 安装，APT 都不会产生�
             pkg = self._pkg_by_key.get(key) if key else None
             if pkg is None:
                 self._selected_key = None
-                self.pkg_detail_stack.set_visible_child_name("empty")
                 self._set_pkg_buttons(None)
+                self._update_pkg_action_bar()
                 return
             self._selected_key = key
             self.pkg_title.set_text(pkg.name)
@@ -2701,11 +2765,7 @@ apt install、软件中心、GDebi 还是 dpkg -i 安装，APT 都不会产生�
                 labels["description"].set_text(self._desc_cache[pkg.key])
             else:
                 labels["description"].set_text("读取中…")
-                if pkg.key not in self._desc_pending:
-                    self._desc_pending.add(pkg.key)
-                    threading.Thread(
-                        target=self._desc_worker, args=(pkg.key,), daemon=True
-                    ).start()
+                self._schedule_desc(pkg.key)
             if pkg.is_residual:
                 labels["rdepends"].set_text("—")
             else:
@@ -2714,15 +2774,56 @@ apt install、软件中心、GDebi 还是 dpkg -i 安装，APT 都不会产生�
                     labels["rdepends"].set_text(deps_text)
                 else:
                     labels["rdepends"].set_text("计算中…")
-                    if pkg.name not in self._rdep_pending:
-                        self._rdep_pending.add(pkg.name)
-                        threading.Thread(
-                            target=self._rdep_worker,
-                            args=(pkg.name, pkg.key),
-                            daemon=True,
-                        ).start()
+                    self._schedule_rdep(pkg.name, pkg.key)
             self._set_pkg_buttons(pkg)
             self.pkg_detail_stack.set_visible_child_name("content")
+
+        def _schedule_desc(self, key: str) -> None:
+            self._desc_wanted = key
+            if self._desc_timer_id is not None:
+                GLib.source_remove(self._desc_timer_id)
+            self._desc_timer_id = GLib.timeout_add(180, self._start_desc)
+
+        def _start_desc(self) -> bool:
+            self._desc_timer_id = None
+            key = self._desc_wanted
+            if (
+                self._closing
+                or not key
+                or self._selected_key != key
+                or key in self._desc_cache
+                or key in self._desc_pending
+            ):
+                return False
+            self._desc_pending.add(key)
+            threading.Thread(
+                target=self._desc_worker, args=(key,), daemon=True
+            ).start()
+            return False
+
+        def _schedule_rdep(self, name: str, key: str) -> None:
+            self._rdep_wanted = (name, key)
+            if self._rdep_timer_id is not None:
+                GLib.source_remove(self._rdep_timer_id)
+            self._rdep_timer_id = GLib.timeout_add(280, self._start_rdep)
+
+        def _start_rdep(self) -> bool:
+            self._rdep_timer_id = None
+            wanted = self._rdep_wanted
+            if self._closing or not wanted:
+                return False
+            name, key = wanted
+            if (
+                self._selected_key != key
+                or name in self._rdep_cache
+                or name in self._rdep_pending
+            ):
+                return False
+            self._rdep_pending.add(name)
+            threading.Thread(
+                target=self._rdep_worker, args=(name, key), daemon=True
+            ).start()
+            return False
 
         def _set_pkg_buttons(self, pkg: Optional[PackageRecord]) -> None:
             installed = bool(pkg and pkg.is_installed)
@@ -4348,6 +4449,7 @@ apt install、软件中心、GDebi 还是 dpkg -i 安装，APT 都不会产生�
                 state["window"] = window
                 window.connect("destroy", on_window_destroy)
                 window.show_all()
+                window._update_pkg_action_bar()
                 if startup:
                     GLib.idle_add(window._import_startup_paths)
             else:
